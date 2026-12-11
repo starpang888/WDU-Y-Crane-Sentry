@@ -60,6 +60,7 @@
 #define ROS_SPIN_TRANS_ATTEN    0.45f // 满速平移时的自旋衰减比例 (0.45 表示满速平移降至 55% 转速)
 #define CHASSIS_SPIN_LEAD_TIME  0.0f  // 小陀螺旋转投影相位提前时间 (秒, 初期设0, 边走边斜时试 ±0.02~0.05)
 #define ROS_GIMBAL_MAX_YAW_DELTA 90.0f // 0x0001 单帧相对 Yaw 增量限幅 (度, 防止异常大跳变)
+#define GIMBAL_REL_YAW_SIGN      (1.0f) // 0x0004 上报云台相对角符号(要求云台逆时针转时增大, 若实测减小则改为 -1.0f)
 
 #define GYRO2GIMBAL_DIR_YAW 1   // 陀螺仪数据相较于云台的yaw的方向,1为相同,-1为相反
 #define GYRO2GIMBAL_DIR_PITCH 1 // 陀螺仪数据相较于云台的pitch的方向,1为相同,-1为相反
@@ -222,6 +223,7 @@ typedef struct
 {
     attitude_t gimbal_imu_data;
     float yaw_motor_single_round_angle; // 改为 float, 支持 DM4310 负角度(-180~180°)并保留小数精度
+    uint8_t yaw_motor_online;           // 1=yaw电机反馈在线, 0=离线
 } Gimbal_Upload_Data_s;
 
 typedef struct

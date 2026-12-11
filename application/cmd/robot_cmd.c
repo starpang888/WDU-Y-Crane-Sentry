@@ -387,9 +387,9 @@ static void FS_RemoteControlSet()
         chassis_cmd_send.vx = -10.0f * (float)fs_rc_data[TEMP].rc.rocker_r_;
         chassis_cmd_send.vy = 10.0f * (float)fs_rc_data[TEMP].rc.rocker_r1;
 
-        // 左摇杆左右(CH4, rocker_l_)控制 Yaw 增量, 左摇杆上下(CH3, rocker_l1)控制 Pitch 增量 (带 ±10 零漂死区)
+        // 左摇杆左右(CH4, rocker_l_)控制 Yaw 增量(左打为负 -> 逆时针增大), 左摇杆上下(CH3, rocker_l1)控制 Pitch 增量
         if (abs(fs_rc_data[TEMP].rc.rocker_l_) > 50)
-            gimbal_cmd_send.yaw += 0.0005f * (float)fs_rc_data[TEMP].rc.rocker_l_;
+            gimbal_cmd_send.yaw -= 0.0005f * (float)fs_rc_data[TEMP].rc.rocker_l_;
         if (abs(fs_rc_data[TEMP].rc.rocker_l1) > 50)
             gimbal_cmd_send.pitch += 0.0015f * (float)fs_rc_data[TEMP].rc.rocker_l1;
     }
@@ -479,6 +479,9 @@ void RobotCMDTask()
 
     // 根据gimbal的反馈值计算云台和底盘正方向的夹角,不需要传参,通过static私有变量完成
     CalcOffsetAngle();
+    VisionSetGimbalRelativeYaw(
+        GIMBAL_REL_YAW_SIGN * chassis_cmd_send.offset_angle * DEGREE_2_RAD,
+        gimbal_fetch_data.yaw_motor_online);
 
 #ifdef USE_FS_I6X_RC
     EmergencyHandler(); // 先检查 SWA 与遥控器在线状态

@@ -10,7 +10,8 @@
 /* Seasky 协议 cmd_id 约定 */
 #define VISION_CMD_ID_AIM     0x0001u // 上位机 -> MCU: 视觉自瞄 (2 floats: pitch, yaw)
 #define VISION_CMD_ID_SEND    0x0002u // MCU -> 上位机: 姿态+底盘速度 (6 floats: yaw, pitch, roll, vx, vy, wz)
-#define VISION_CMD_ID_CHASSIS 0x0003u // 上位机 -> MCU: ROS2底盘速度 (3 floats: vx[m/s], vy[m/s], wz[rad/s])
+#define VISION_CMD_ID_CHASSIS        0x0003u // 上位机 -> MCU: ROS2底盘速度 (3 floats: vx[m/s], vy[m/s], wz[rad/s])
+#define VISION_CMD_ID_GIMBAL_REL_YAW 0x0004u // MCU -> 上位机: 云台相对底盘 yaw (1 float: rad, 逆时针为正)
 
 /* Seasky 16位 flags_register 位域约定:
  * 发送(MCU -> 上位机): bits[1:0] = enemy_color, bits[3:2] = work_mode, bit[4] = ros_ctrl_active, bits[15:8] = bullet_speed
@@ -110,6 +111,10 @@ typedef struct
 	float real_vx; // m/s
 	float real_vy; // m/s
 	float real_wz; // rad/s
+
+	/* 云台相对底盘 yaw（REP-103，逆时针为正） */
+	float gimbal_rel_yaw;         // rad
+	uint8_t gimbal_rel_yaw_valid; // 1=角度有效, 0=无效
 } Vision_Send_s;
 #pragma pack()
 
@@ -152,6 +157,14 @@ void VisionSetAltitude(float yaw, float pitch, float roll);
  * @param wz 旋转角速度 (rad/s, 逆时针为正)
  */
 void VisionSetChassisVel(float vx, float vy, float wz);
+
+/**
+ * @brief 设置上报给上位机的云台相对底盘 yaw 角 (REP-103, 逆时针为正)
+ *
+ * @param yaw_rad 相对角 (rad, [-pi, pi])
+ * @param valid   1=有效, 0=无效(发送 0.0f 且 flags bit0=0)
+ */
+void VisionSetGimbalRelativeYaw(float yaw_rad, uint8_t valid);
 
 /**
  * @brief 设置上报给上位机的 ROS2 接管状态位

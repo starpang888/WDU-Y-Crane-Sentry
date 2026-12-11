@@ -44,6 +44,12 @@ void VisionSetChassisVel(float vx, float vy, float wz)
     send_data.real_wz = wz;
 }
 
+void VisionSetGimbalRelativeYaw(float yaw_rad, uint8_t valid)
+{
+    send_data.gimbal_rel_yaw = yaw_rad;
+    send_data.gimbal_rel_yaw_valid = valid ? 1u : 0u;
+}
+
 void VisionSetRosActive(uint8_t active)
 {
     send_data.ros_ctrl_active = active ? 1u : 0u;
@@ -138,6 +144,22 @@ static void PackVisionSendFrame(uint8_t *send_buff, uint16_t *tx_len)
         send_data.real_wz,
     };
     get_protocol_send_data(VISION_CMD_ID_SEND, flag_register, tx_floats, 6, send_buff, tx_len);
+
+    // 在同一 send_buff 尾部追加 0x0004 云台相对底盘 yaw 帧 (34B + 14B = 48B), 单次发送避免 USBD_BUSY
+    uint16_t gimbal_len = 0;
+    uint8_t gimbal_valid =
+        send_data.gimbal_rel_yaw_valid && isfinite(send_data.gimbal_rel_yaw);
+    float gimbal_yaw = gimbal_valid ? send_data.gimbal_rel_yaw : 0.0f;
+
+    get_protocol_send_data(
+        VISION_CMD_ID_GIMBAL_REL_YAW,
+        gimbal_valid ? 0x0001u : 0x0000u,
+        &gimbal_yaw,
+        1,
+        send_buff + *tx_len,
+        &gimbal_len);
+
+    *tx_len += gimbal_len;
 }
 
 #ifdef VISION_USE_UART
