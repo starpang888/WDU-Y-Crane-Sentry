@@ -54,6 +54,31 @@ uint8_t VisionIsOnline(void)
     return DaemonIsOnline(vision_daemon_instance);
 }
 
+uint8_t VisionConsumeAim(float *yaw_delta, float *pitch_delta, Target_State_e *target_state)
+{
+    if (!recv_data.aim_updated)
+        return 0;
+
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    uint8_t updated = recv_data.aim_updated;
+    recv_data.aim_updated = 0;
+    float y = recv_data.yaw;
+    float p = recv_data.pitch;
+    Target_State_e ts = recv_data.target_state;
+    __set_PRIMASK(primask);
+
+    if (!updated)
+        return 0;
+    if (yaw_delta)
+        *yaw_delta = y;
+    if (pitch_delta)
+        *pitch_delta = p;
+    if (target_state)
+        *target_state = ts;
+    return 1;
+}
+
 /**
  * @brief 统一的上位机接收包解析与喂狗逻辑(UART 与 USB VCP 共用)
  *        按 cmd_id 分发: 0x0003 为 ROS2 底盘速度控制, 其余(如 0x0001)为视觉自瞄
@@ -72,6 +97,7 @@ static void ParseVisionPacket(uint8_t *raw_buf)
 
     if (cmd_id == VISION_CMD_ID_CHASSIS)
     {
+        recv_data.ros_chassis_mode = (Ros_Chassis_Mode_e)(flag_register & 0x03u);
         // 防御 NaN / Inf 异常浮点导致底盘失控
         if (isfinite(rx_floats[0]) && isfinite(rx_floats[1]) && isfinite(rx_floats[2]))
         {
@@ -80,7 +106,7 @@ static void ParseVisionPacket(uint8_t *raw_buf)
             recv_data.chassis_wz = rx_floats[2];
         }
     }
-    else
+    else if (cmd_id == VISION_CMD_ID_AIM)
     {
         recv_data.fire_mode    = (Fire_Mode_e)(flag_register & 0x03u);
         recv_data.target_state = (Target_State_e)((flag_register >> 2) & 0x03u);
@@ -89,6 +115,7 @@ static void ParseVisionPacket(uint8_t *raw_buf)
         {
             recv_data.pitch = rx_floats[0];
             recv_data.yaw   = rx_floats[1];
+            recv_data.aim_updated = 1;
         }
     }
 }
@@ -132,9 +159,13 @@ static void VisionOfflineCallback(void *id)
     recv_data.fire_mode = NO_FIRE;
     recv_data.target_state = NO_TARGET;
     recv_data.target_type = NO_TARGET_NUM;
+    recv_data.yaw = 0.0f;
+    recv_data.pitch = 0.0f;
+    recv_data.aim_updated = 0;
     recv_data.chassis_vx = 0.0f;
     recv_data.chassis_vy = 0.0f;
     recv_data.chassis_wz = 0.0f;
+    recv_data.ros_chassis_mode = ROS_CHASSIS_NORMAL;
 #ifdef VISION_USE_UART
     USARTServiceInit(vision_usart_instance);
 #endif // !VISION_USE_UART

@@ -33,7 +33,7 @@
 
 /* 机器人重要参数定义,注意根据不同机器人进行修改,浮点数需要以.0或f结尾,无符号以u结尾 */
 // 云台参数
-#define YAW_CHASSIS_ALIGN_ANGLE 0 // 云台正对底盘正前方时, 调试器中 gimbal_feedback_data.yaw_motor_single_round_angle 的读数(单位:度, 支持 -180~180 或 0~360)
+#define YAW_CHASSIS_ALIGN_ANGLE 232.2f // 云台正对底盘正前方时, 调试器中 gimbal_feedback_data.yaw_motor_single_round_angle 的读数(单位:度, 支持 -180~180 或 0~360)
 #define PITCH_HORIZON_ECD 3412      // 云台处于水平位置时编码器值,若对云台有机械改动需要修改
 #define PITCH_MAX_ANGLE 30.0f          // 云台竖直方向最大角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
 #define PITCH_MIN_ANGLE 2.0f           // 云台竖直方向最小角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
@@ -54,6 +54,12 @@
 #define ROS_CHASSIS_MAX_VY  2.0f   // 最大左右平移线速度 (m/s)
 #define ROS_CHASSIS_MAX_WZ  4.0f   // 最大旋转角速度 (rad/s)
 #define ROS_CHASSIS_WZ_SIGN (-1.0f) // 若实测 ROS2 正角速度(逆时针)旋转方向相反, 改为 1.0f
+
+// ROS2 导航小陀螺参数 (方案B: 下位机控转速 + 无超电平移动态降速)
+#define ROS_SPIN_WZ_BASE        3.5f  // 原地导航小陀螺角速度 (rad/s, 调顺后可提到 4.0~5.0)
+#define ROS_SPIN_TRANS_ATTEN    0.45f // 满速平移时的自旋衰减比例 (0.45 表示满速平移降至 55% 转速)
+#define CHASSIS_SPIN_LEAD_TIME  0.0f  // 小陀螺旋转投影相位提前时间 (秒, 初期设0, 边走边斜时试 ±0.02~0.05)
+#define ROS_GIMBAL_MAX_YAW_DELTA 90.0f // 0x0001 单帧相对 Yaw 增量限幅 (度, 防止异常大跳变)
 
 #define GYRO2GIMBAL_DIR_YAW 1   // 陀螺仪数据相较于云台的yaw的方向,1为相同,-1为相反
 #define GYRO2GIMBAL_DIR_PITCH 1 // 陀螺仪数据相较于云台的pitch的方向,1为相同,-1为相反
@@ -103,7 +109,7 @@ typedef enum
     CHASSIS_ROTATE,            // 小陀螺模式
     CHASSIS_NO_FOLLOW,         // 不跟随，允许全向平移
     CHASSIS_FOLLOW_GIMBAL_YAW, // 跟随模式，底盘叠加角度环控制
-    CHASSIS_ROS_CTRL,          // ROS2 上位机直接控制底盘 vx/vy/wz (底盘本体坐标系)
+    CHASSIS_ROS_CTRL,          // ROS2 上位机控制底盘 (云台/雷达坐标系 vx/vy, 经 offset_angle 投影到底盘)
 } chassis_mode_e;
 
 // 云台模式设置

@@ -13,6 +13,7 @@
 // bsp
 #include "bsp_dwt.h"
 #include "bsp_log.h"
+#include "arm_math.h"
 
 // 私有宏,自动将编码器转换成角度值
 #define PTICH_HORIZON_ANGLE (PITCH_HORIZON_ECD * ECD_ANGLE_COEF_DJI) // pitch水平时电机的角度,0-360
@@ -301,8 +302,7 @@ static void FS_RemoteControlSet()
 {
     if (fs_switch_is_down(fs_rc_data[TEMP].rc.swb))
     {
-        // SWB 下拨: ROS2 上位机接管底盘控制
-        chassis_cmd_send.chassis_mode = CHASSIS_ROS_CTRL;
+        // SWB 下拨: ROS2 上位机接管底盘控制 (除 SWA/SWB 外其余遥控通道不生效)
         gimbal_cmd_send.gimbal_mode = GIMBAL_FREE_MODE;
 
         if (VisionIsOnline())
@@ -314,14 +314,49 @@ static void FS_RemoteControlSet()
             LIMIT_MIN_MAX(ros_vy, -ROS_CHASSIS_MAX_VY, ROS_CHASSIS_MAX_VY);
             LIMIT_MIN_MAX(ros_wz, -ROS_CHASSIS_MAX_WZ, ROS_CHASSIS_MAX_WZ);
 
-            // ROS2 REP-103 (前X+, 左Y+, 逆时针Z+) -> 底盘内部量纲(vy前+, vx左+, 电机转子RPM标度)
+            // ROS2 云台/雷达系 REP-103 (前X+, 左Y+) -> 内部量纲 (vy前+, vx左+, 电机转子RPM)
             chassis_cmd_send.vy = ros_vx * MPS_TO_MOTOR_RPM;
             chassis_cmd_send.vx = ros_vy * MPS_TO_MOTOR_RPM;
-            chassis_cmd_send.wz = ROS_CHASSIS_WZ_SIGN * ros_wz * RADPS_TO_CHASSIS_WZ;
+
+            if (vision_recv_data->ros_chassis_mode == ROS_CHASSIS_SPIN)
+            {
+                // 导航小陀螺 (方案B): 下位机控转速, 按平移合速度动态降自旋保功率
+                chassis_cmd_send.chassis_mode = CHASSIS_ROS_CTRL;
+                float v_trans = 0.0f;
+                arm_sqrt_f32(ros_vx * ros_vx + ros_vy * ros_vy, &v_trans);
+                float ratio = v_trans / ROS_CHASSIS_MAX_VX;
+                LIMIT_MIN_MAX(ratio, 0.0f, 1.0f);
+                float spin_wz = ROS_SPIN_WZ_BASE * (1.0f - ROS_SPIN_TRANS_ATTEN * ratio);
+                chassis_cmd_send.wz = ROS_CHASSIS_WZ_SIGN * spin_wz * RADPS_TO_CHASSIS_WZ;
+            }
+            else if (vision_recv_data->ros_chassis_mode == ROS_CHASSIS_FOLLOW)
+            {
+                // 导航底盘跟随云台 (过窄通道对齐车头, wz 由 chassis.c 自动计算)
+                chassis_cmd_send.chassis_mode = CHASSIS_FOLLOW_GIMBAL_YAW;
+                chassis_cmd_send.wz = 0.0f;
+            }
+            else
+            {
+                // 正常导航: 使用上位机下发 wz
+                chassis_cmd_send.chassis_mode = CHASSIS_ROS_CTRL;
+                chassis_cmd_send.wz = ROS_CHASSIS_WZ_SIGN * ros_wz * RADPS_TO_CHASSIS_WZ;
+            }
+
+            // 0x0001 上位机云台控制: 每包消费一次, 仅在 target_state != NO_TARGET 时按相对增量 Δyaw(度) 更新 Yaw
+            // (当前暂只控 Yaw, Pitch 保持不动, 待 Pitch 调完后再接入)
+            float aim_yaw_delta = 0.0f;
+            Target_State_e aim_state = NO_TARGET;
+            if (VisionConsumeAim(&aim_yaw_delta, NULL, &aim_state) && aim_state != NO_TARGET)
+            {
+                LIMIT_MIN_MAX(aim_yaw_delta, -ROS_GIMBAL_MAX_YAW_DELTA, ROS_GIMBAL_MAX_YAW_DELTA);
+                gimbal_cmd_send.yaw = gimbal_fetch_data.gimbal_imu_data.YawTotalAngle + aim_yaw_delta;
+            }
         }
         else
         {
-            // 上位机断连/超时(>100ms): 自动清零速度防止疯车
+            // 上位机断连/超时(>100ms): 自动清零速度并退出小陀螺, 防止疯车
+            VisionConsumeAim(NULL, NULL, NULL);
+            chassis_cmd_send.chassis_mode = CHASSIS_ROS_CTRL;
             chassis_cmd_send.vx = 0.0f;
             chassis_cmd_send.vy = 0.0f;
             chassis_cmd_send.wz = 0.0f;
@@ -329,7 +364,8 @@ static void FS_RemoteControlSet()
     }
     else
     {
-        // SWB 上拨: 遥控器手动控制
+        // SWB 上拨: 遥控器手动控制 (丢弃手动期间收到的 0x0001, 防止切回导航时响应旧包)
+        VisionConsumeAim(NULL, NULL, NULL);
         // SWC 三档切换运动模式
         if (fs_switch_is_down(fs_rc_data[TEMP].rc.swc))
         {
@@ -350,13 +386,15 @@ static void FS_RemoteControlSet()
         // 右摇杆控制底盘平移速度
         chassis_cmd_send.vx = -10.0f * (float)fs_rc_data[TEMP].rc.rocker_r_;
         chassis_cmd_send.vy = 10.0f * (float)fs_rc_data[TEMP].rc.rocker_r1;
+
+        // 左摇杆左右(CH4, rocker_l_)控制 Yaw 增量, 左摇杆上下(CH3, rocker_l1)控制 Pitch 增量 (带 ±10 零漂死区)
+        if (abs(fs_rc_data[TEMP].rc.rocker_l_) > 50)
+            gimbal_cmd_send.yaw += 0.0005f * (float)fs_rc_data[TEMP].rc.rocker_l_;
+        if (abs(fs_rc_data[TEMP].rc.rocker_l1) > 50)
+            gimbal_cmd_send.pitch += 0.0015f * (float)fs_rc_data[TEMP].rc.rocker_l1;
     }
 
-    // 左摇杆左右(CH4, rocker_l_)控制 Yaw 增量, 左摇杆上下(CH3, rocker_l1)控制 Pitch 增量 (带 ±10 零漂死区)
-    if (abs(fs_rc_data[TEMP].rc.rocker_l_) > 10)
-        gimbal_cmd_send.yaw += 0.0005f * (float)fs_rc_data[TEMP].rc.rocker_l_;
-    if (abs(fs_rc_data[TEMP].rc.rocker_l1) > 10)
-        gimbal_cmd_send.pitch += 0.0015f * (float)fs_rc_data[TEMP].rc.rocker_l1;
+
     // 云台 Pitch 统一软件限位兜底
     LIMIT_MIN_MAX(gimbal_cmd_send.pitch, PITCH_MIN_ANGLE, PITCH_MAX_ANGLE);
 
@@ -382,10 +420,14 @@ static void EmergencyHandler()
         robot_state = ROBOT_STOP;
         gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
         chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
+        chassis_cmd_send.vx = 0.0f;
+        chassis_cmd_send.vy = 0.0f;
+        chassis_cmd_send.wz = 0.0f;
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
         shoot_cmd_send.friction_mode = FRICTION_OFF;
         shoot_cmd_send.load_mode = LOAD_STOP;
         // 急停期间实时同步 yaw/pitch 目标角为当前 IMU 角度, 防止手掰云台后重新使能时猛甩
+        VisionConsumeAim(NULL, NULL, NULL);
         gimbal_cmd_send.yaw = gimbal_fetch_data.gimbal_imu_data.YawTotalAngle;
         gimbal_cmd_send.pitch = gimbal_fetch_data.gimbal_imu_data.Roll;
         LIMIT_MIN_MAX(gimbal_cmd_send.pitch, PITCH_MIN_ANGLE, PITCH_MAX_ANGLE);
@@ -403,6 +445,9 @@ static void EmergencyHandler()
         robot_state = ROBOT_STOP;
         gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
         chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
+        chassis_cmd_send.vx = 0.0f;
+        chassis_cmd_send.vy = 0.0f;
+        chassis_cmd_send.wz = 0.0f;
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
         shoot_cmd_send.friction_mode = FRICTION_OFF;
         shoot_cmd_send.load_mode = LOAD_STOP;
@@ -449,8 +494,9 @@ void RobotCMDTask()
     EmergencyHandler(); // 处理模块离线和遥控器急停等紧急情况
 #endif
 
-    // 更新上报给上位机的底盘实际速度与 ROS2 接管状态
-    VisionSetChassisVel(chassis_fetch_data.real_vx, chassis_fetch_data.real_vy, chassis_fetch_data.real_wz);
+    // 更新上报给上位机的实际速度 (全部统一在云台/雷达坐标系 REP-103: 线速度来自反旋转里程计, 角速度取云台 IMU Gyro[2])
+    float gimbal_wz = GYRO2GIMBAL_DIR_YAW * gimbal_fetch_data.gimbal_imu_data.Gyro[2];
+    VisionSetChassisVel(chassis_fetch_data.real_vx, chassis_fetch_data.real_vy, gimbal_wz);
 #ifdef USE_FS_I6X_RC
     VisionSetRosActive(robot_state == ROBOT_READY && fs_switch_is_down(fs_rc_data[TEMP].rc.swb));
 #else

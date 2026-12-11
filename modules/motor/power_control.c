@@ -242,6 +242,19 @@ void PowerControl()
         motor_setting = &motor->motor_settings;
         motor_controller = &motor->motor_controller;
         measure = &motor->measure;
+
+        // 电机处于停止/急停状态时跳过PID并清空积分与时间戳,防止解除急停瞬间积分突冲
+        if (motor->stop_flag == MOTOR_STOP)
+        {
+            PIDClear(&motor_controller->speed_PID);
+            PIDClear(&motor_controller->angle_PID);
+            PIDClear(&motor_controller->current_PID);
+            initial_torque[i] = 0.0f;
+            initial_give_power[i] = 0.0f;
+            power_control_out[i] = 0.0f;
+            continue;
+        }
+
         pid_ref = motor_controller->pid_ref; // 保存设定值,防止motor_controller->pid_ref在计算过程中被修改
         if (motor_setting->motor_reverse_flag == MOTOR_DIRECTION_REVERSE)
             pid_ref *= -1; // 设置反转
@@ -289,6 +302,8 @@ void PowerControl()
         for (uint8_t i = 0; i < idx; i++)
         {
             motor = dji_motor_instance[i];
+            if (motor->stop_flag == MOTOR_STOP)
+                continue;
             measure = &motor->measure;
             pid_measure = measure->speed_aps / 6.0f; // 电机的速度单位是度每秒,转换为rpm
             initial_give_power[i] *= ratio;

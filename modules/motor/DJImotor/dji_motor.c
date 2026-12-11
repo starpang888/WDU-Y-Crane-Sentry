@@ -255,6 +255,20 @@ void DJIMotorControl()
         motor_setting = &motor->motor_settings;
         motor_controller = &motor->motor_controller;
         measure = &motor->measure;
+
+        // ===== 电机急停清理PID（清零历史计算状态，积分累计，上次误差与输出，以及当前输出，防止急停期间积分饱和，解除急停瞬间猛甩；）  =====
+        if (motor->stop_flag == MOTOR_STOP)
+        {
+            PIDClear(&motor_controller->angle_PID);
+            PIDClear(&motor_controller->speed_PID);
+            PIDClear(&motor_controller->current_PID);
+            group = motor->sender_group;
+            num = motor->message_num;
+            memset(sender_assignment[group].tx_buff + 2 * num, 0, sizeof(uint16_t));
+            continue;
+        }
+        // ====================
+
         pid_ref = motor_controller->pid_ref; // 保存设定值,防止motor_controller->pid_ref在计算过程中被修改
         if (motor_setting->motor_reverse_flag == MOTOR_DIRECTION_REVERSE)
             pid_ref *= -1; // 设置反转

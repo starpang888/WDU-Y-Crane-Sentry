@@ -183,10 +183,16 @@ static void EstimateSpeed()
     float vx_rpm = 0.0f, vy_rpm = 0.0f, wz_internal = 0.0f;
     ChassisKinematicsInverse(&wheel_meas, &vx_rpm, &vy_rpm, &wz_internal);
 
-    // 转换为 ROS2 REP-103 标准单位 (前X+ m/s, 左Y+ m/s, 逆时针Z+ rad/s)
-    // 注: 当前底盘约定 vy_rpm>0 为前进, vx_rpm>0 为向左平移
-    chassis_feedback_data.real_vx = vy_rpm / MPS_TO_MOTOR_RPM;
-    chassis_feedback_data.real_vy = vx_rpm / MPS_TO_MOTOR_RPM;
+    // 将底盘本体坐标系速度按当前 offset_angle 反旋转回云台/雷达坐标系 (前向旋转矩阵转置: theta -> -theta)
+    float theta_actual = chassis_cmd_recv.offset_angle * DEGREE_2_RAD;
+    float cos_a = arm_cos_f32(theta_actual);
+    float sin_a = arm_sin_f32(theta_actual);
+    float vx_gimbal_rpm =  vx_rpm * cos_a + vy_rpm * sin_a;
+    float vy_gimbal_rpm = -vx_rpm * sin_a + vy_rpm * cos_a;
+
+    // 转换为 ROS2 REP-103 标准单位 (云台前X+ m/s, 云台左Y+ m/s; real_wz 保留底盘自旋角速度供相位前馈使用)
+    chassis_feedback_data.real_vx = vy_gimbal_rpm / MPS_TO_MOTOR_RPM;
+    chassis_feedback_data.real_vy = vx_gimbal_rpm / MPS_TO_MOTOR_RPM;
     chassis_feedback_data.real_wz = ROS_CHASSIS_WZ_SIGN * (wz_internal / RADPS_TO_CHASSIS_WZ);
 #else
     (void)wheel_meas;
@@ -228,6 +234,11 @@ void ChassisTask()
     // 根据控制模式设定旋转速度
     switch (chassis_cmd_recv.chassis_mode)
     {
+    case CHASSIS_ZERO_FORCE: // 急停卸力, 清零期望速度防止残留指令传入电机参考值
+        chassis_cmd_recv.vx = 0.0f;
+        chassis_cmd_recv.vy = 0.0f;
+        chassis_cmd_recv.wz = 0.0f;
+        break;
     case CHASSIS_NO_FOLLOW: // 底盘不旋转,但维持全向机动,一般用于调整云台姿态
         chassis_cmd_recv.wz = 0;
         break;
@@ -237,28 +248,19 @@ void ChassisTask()
     case CHASSIS_ROTATE: // 自旋,同时保持全向机动;当前wz维持定值,后续增加不规则的变速策略
         chassis_cmd_recv.wz = 1000;
         break;
-    case CHASSIS_ROS_CTRL: // ROS2 上位机直接下发底盘本体坐标系 vx/vy/wz, 保留 wz 原值
+    case CHASSIS_ROS_CTRL: // ROS2 上位机模式 (正常导航或导航小陀螺, wz 已由 robot_cmd 计算完毕)
         break;
     default:
         break;
     }
 
-    if (chassis_cmd_recv.chassis_mode == CHASSIS_ROS_CTRL)
-    {
-        // ROS2 /cmd_vel 已在底盘 base_link 坐标系下, 不做云台偏移角旋转
-        chassis_vx = chassis_cmd_recv.vx;
-        chassis_vy = chassis_cmd_recv.vy;
-    }
-    else
-    {
-        // 根据云台和底盘的角度offset将控制量映射到底盘坐标系上
-        // 底盘逆时针旋转为角度正方向;云台命令的方向以云台指向的方向为x,采用右手系(x指向正北时y在正东)
-        static float sin_theta, cos_theta;
-        cos_theta = arm_cos_f32(chassis_cmd_recv.offset_angle * DEGREE_2_RAD);
-        sin_theta = arm_sin_f32(chassis_cmd_recv.offset_angle * DEGREE_2_RAD);
-        chassis_vx = chassis_cmd_recv.vx * cos_theta - chassis_cmd_recv.vy * sin_theta;
-        chassis_vy = chassis_cmd_recv.vx * sin_theta + chassis_cmd_recv.vy * cos_theta;
-    }
+    // 所有模式统一由云台/雷达坐标系按 offset_angle (+ 可选相位前馈) 投影到底盘本体坐标系
+    float theta_cmd = chassis_cmd_recv.offset_angle * DEGREE_2_RAD
+                      + CHASSIS_SPIN_LEAD_TIME * chassis_feedback_data.real_wz;
+    float cos_theta = arm_cos_f32(theta_cmd);
+    float sin_theta = arm_sin_f32(theta_cmd);
+    chassis_vx = chassis_cmd_recv.vx * cos_theta - chassis_cmd_recv.vy * sin_theta;
+    chassis_vy = chassis_cmd_recv.vx * sin_theta + chassis_cmd_recv.vy * cos_theta;
 
     // 根据当前所选底盘构型进行正运动学解算,计算四轮输出
     ChassisKinematicsCalc(chassis_vx, chassis_vy, chassis_cmd_recv.wz, &wheel_speed);

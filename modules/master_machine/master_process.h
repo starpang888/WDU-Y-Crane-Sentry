@@ -16,7 +16,7 @@
  * 发送(MCU -> 上位机): bits[1:0] = enemy_color, bits[3:2] = work_mode, bit[4] = ros_ctrl_active, bits[15:8] = bullet_speed
  * 接收(上位机 -> MCU):
  *   cmd_id=0x0001: bits[1:0] = fire_mode, bits[3:2] = target_state, bits[15:8] = target_type
- *   cmd_id=0x0003: 保留(默认填 0 即可)
+ *   cmd_id=0x0003: bits[1:0] = ros_chassis_mode (0=正常导航, 1=导航小陀螺, 2=导航底盘跟随云台)
  */
 
 #pragma pack(1)
@@ -47,6 +47,13 @@ typedef enum
 	BASE = 8
 } Target_Type_e;
 
+typedef enum
+{
+	ROS_CHASSIS_NORMAL = 0, // 正常导航 (使用上位机下发 vx, vy, wz)
+	ROS_CHASSIS_SPIN   = 1, // 导航小陀螺 (使用上位机 vx, vy, 下位机自控小陀螺与动态降速)
+	ROS_CHASSIS_FOLLOW = 2, // 导航底盘跟随云台 (使用上位机 vx, vy, 下位机自动对齐车头)
+} Ros_Chassis_Mode_e;
+
 typedef struct
 {
 	Fire_Mode_e fire_mode;
@@ -55,11 +62,13 @@ typedef struct
 
 	float pitch;
 	float yaw;
+	uint8_t aim_updated; // 1=收到新的 0x0001 帧待消费, 0=已消费或无新帧
 
-	/* ROS2 下发底盘速度指令 (REP-103: vx前+, vy左+, wz逆时针+) */
+	/* ROS2 下发底盘速度指令 (云台/雷达坐标系 REP-103: vx前+, vy左+, wz逆时针+) */
 	float chassis_vx; // m/s
 	float chassis_vy; // m/s
 	float chassis_wz; // rad/s
+	Ros_Chassis_Mode_e ros_chassis_mode; // 0x0003 flags_register bits[1:0]
 } Vision_Recv_s;
 
 typedef enum
@@ -157,5 +166,15 @@ void VisionSetRosActive(uint8_t active);
  * @return uint8_t 1=在线, 0=离线或未初始化
  */
 uint8_t VisionIsOnline(void);
+
+/**
+ * @brief 原子消费一帧最新的 0x0001 云台目标数据(防 ISR/任务竞态与重复叠加)
+ *
+ * @param yaw_delta    输出相对 Yaw 增量(度), 不需要可传 NULL
+ * @param pitch_delta  输出相对 Pitch 增量(度), 不需要可传 NULL
+ * @param target_state 输出目标状态标志位, 不需要可传 NULL
+ * @return uint8_t 1=成功消费到新帧, 0=无新帧
+ */
+uint8_t VisionConsumeAim(float *yaw_delta, float *pitch_delta, Target_State_e *target_state);
 
 #endif // !MASTER_PROCESS_H
