@@ -35,7 +35,7 @@ void GimbalInit()
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                 .IntegralLimit = 2,
 
-                .MaxOut = 5,
+                .MaxOut = 20,
             },
             .speed_PID = {
                 .Kp = 6000,  // 2
