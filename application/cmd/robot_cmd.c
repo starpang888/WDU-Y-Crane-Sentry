@@ -429,7 +429,7 @@ static void EmergencyHandler()
         // 急停期间实时同步 yaw/pitch 目标角为当前 IMU 角度, 防止手掰云台后重新使能时猛甩
         VisionConsumeAim(NULL, NULL, NULL);
         gimbal_cmd_send.yaw = gimbal_fetch_data.gimbal_imu_data.YawTotalAngle;
-        gimbal_cmd_send.pitch = gimbal_fetch_data.gimbal_imu_data.Roll;
+        gimbal_cmd_send.pitch = gimbal_fetch_data.gimbal_imu_data.Pitch;
         LIMIT_MIN_MAX(gimbal_cmd_send.pitch, PITCH_MIN_ANGLE, PITCH_MAX_ANGLE);
     }
     else
